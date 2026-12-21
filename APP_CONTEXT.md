@@ -85,3 +85,12 @@
 - **Critical Command**: `.\gradlew.bat clean assembleDebug`
 - **Device**: Samsung Galaxy Tab (Landscape orientation, S Pen focus).
 - **Tooling**: Reflection is used to access internal AndroidX PDF APIs where public access is restricted.
+
+### Signed releases (Windows)
+- The production application ID stays `com.sanjog.pdfscrollreader`. Android Studio debug builds now install separately as `com.sanjog.pdfscrollreader.debug` and have their own data.
+- Bump `versionName` and increase `versionCode` in `app/build.gradle.kts`. Run `.\gradlew.bat clean assembleDebug assembleRelease testDebugUnitTest`.
+- Run `.\tools\Sign-Release.ps1` in Windows PowerShell. The script checks the pinned signing certificates and uses the saved Android v3 rotation history. Do not initialize a new lineage for routine builds.
+- The v1.2.0 signer supports upgrades from the original v1.0.0 and tablet debug key. GitHub v1.1.0 used a separate signing key and cannot update in place. Do not uninstall that build to work around the signature mismatch.
+- Back up `release.p12` and `release.lineage` from `%USERPROFILE%\.android\PdfScrollReader` securely outside Git. The local password file `release.dpapi` is tied to the Windows profile; it is not a portable backup.
+- Before moving PCs, use the JDK keytool to import the private key into a separately password-protected backup keystore with the same alias `pdfscrollreader`. Save its password separately. Restore that backup as `release.p12` alongside the lineage and use `-PromptForPassword`.
+- Publish only the verified `app/build/outputs/apk/release/PdfScrollReader-v<version>.apk` with its SHA-256. Check the upgrade in a disposable emulator, never by uninstalling a user's app.
