@@ -1,7 +1,6 @@
 package com.sanjog.pdfscrollreader.ui.fragment
 
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.util.Log
@@ -18,9 +17,12 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import com.sanjog.pdfscrollreader.data.model.Setlist
 import com.sanjog.pdfscrollreader.data.model.SetlistEntry
 import com.sanjog.pdfscrollreader.data.repository.SetlistRepository
+import com.sanjog.pdfscrollreader.data.repository.PdfRenameRepository
+import com.sanjog.pdfscrollreader.data.repository.PdfDisplayNameRepository
 import com.sanjog.pdfscrollreader.databinding.FragmentSetlistDetailBinding
 import com.sanjog.pdfscrollreader.ui.adapter.SetlistEntryAdapter
 import com.sanjog.pdfscrollreader.ui.fragment.pdfviewer.BatchExportManager
+import com.sanjog.pdfscrollreader.util.SaftUtil
 import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.ItemTouchHelper
 import kotlinx.coroutines.launch
@@ -32,6 +34,7 @@ class SetlistDetailFragment : Fragment() {
 
     private lateinit var repository: SetlistRepository
     private lateinit var adapter: SetlistEntryAdapter
+    private lateinit var sortController: SetlistSortController
     private var setlistId: String? = null
 
     // Selection mode state
@@ -49,12 +52,14 @@ class SetlistDetailFragment : Fragment() {
         if (uris.isNotEmpty()) {
             var added = 0
             var skipped = 0
+            var failed = 0
             for (uri in uris) {
                 if (isDuplicate(uri)) {
                     skipped++
-                } else {
-                    addEntry(uri)
+                } else if (addEntry(uri)) {
                     added++
+                } else {
+                    failed++
                 }
             }
             val msg = buildString {
@@ -62,6 +67,10 @@ class SetlistDetailFragment : Fragment() {
                 if (skipped > 0) {
                     if (added > 0) append(", ")
                     append("$skipped duplicate${if (skipped > 1) "s" else ""} skipped")
+                }
+                if (failed > 0) {
+                    if (added > 0 || skipped > 0) append(", ")
+                    append("$failed could not be saved because file access was not persistent")
                 }
             }
             Toast.makeText(requireContext(), msg, Toast.LENGTH_SHORT).show()
@@ -97,6 +106,7 @@ class SetlistDetailFragment : Fragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        sortController = SetlistSortController(binding.btnSortEntries) { loadSetlist() }
         setupToolbar()
         setupRecyclerView()
         setupFab()
@@ -163,6 +173,7 @@ class SetlistDetailFragment : Fragment() {
         initialEntryId?.let { selectedIds.add(it) }
         binding.selectionToolbar.visibility = View.VISIBLE
         binding.toolbar.visibility = View.GONE
+        binding.btnSortEntries.visibility = View.GONE
         binding.fabAddEntry.visibility = View.GONE
         updateSelectionUI()
         loadSetlist()
@@ -173,6 +184,7 @@ class SetlistDetailFragment : Fragment() {
         selectedIds.clear()
         binding.selectionToolbar.visibility = View.GONE
         binding.toolbar.visibility = View.VISIBLE
+        binding.btnSortEntries.visibility = View.VISIBLE
         binding.fabAddEntry.visibility = View.VISIBLE
         loadSetlist()
     }
@@ -223,7 +235,8 @@ class SetlistDetailFragment : Fragment() {
                 } else {
                     enterSelectionMode(entry.id)
                 }
-            }
+            },
+            onMoreClick = ::showEntryOptionsDialog
         )
         adapter.setSelectionState(isSelectionMode, selectedIds)
         binding.rvEntries.layoutManager = LinearLayoutManager(requireContext())
@@ -233,7 +246,7 @@ class SetlistDetailFragment : Fragment() {
         val itemTouchHelper = ItemTouchHelper(object : ItemTouchHelper.SimpleCallback(
             ItemTouchHelper.UP or ItemTouchHelper.DOWN, 0
         ) {
-            override fun isLongPressDragEnabled(): Boolean = !isSelectionMode
+            override fun isLongPressDragEnabled(): Boolean = !isSelectionMode && sortController.allowsManualReorder
 
             override fun onMove(
                 recyclerView: RecyclerView,
@@ -274,24 +287,23 @@ class SetlistDetailFragment : Fragment() {
         return setlist.entries.any { it.pdfUri == uri.toString() }
     }
 
-    private fun addEntry(uri: Uri) {
-        val id = setlistId ?: return
-        try {
-            requireContext().contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
-        } catch (_: SecurityException) {
-            // Some providers do not offer persistable grants; keep the entry anyway.
+    private fun addEntry(uri: Uri): Boolean {
+        val id = setlistId ?: return false
+        val context = requireContext()
+        if (!SaftUtil.ensurePersistedReadPermission(context, uri)) return false
+        val name = try {
+            SaftUtil.getFileDisplayName(context, uri)
+        } catch (_: Exception) {
+            uri.lastPathSegment ?: "PDF document"
         }
-        val name = com.sanjog.pdfscrollreader.util.SaftUtil.getFileDisplayName(requireContext(), uri)
         val entry = SetlistEntry(
             pdfUri = uri.toString(),
-            displayName = name,
+            displayName = PdfDisplayNameRepository(context).getDisplayName(uri.toString(), name),
             orderIndex = adapter.itemCount
         )
         repository.addEntry(id, entry)
         loadSetlist()
+        return true
     }
 
     private fun performBatchExport(folderUri: Uri) {
@@ -338,27 +350,14 @@ class SetlistDetailFragment : Fragment() {
     }
 
     private fun showRenameEntryDialog(entry: SetlistEntry) {
-        val input = android.widget.EditText(requireContext()).apply {
-            setText(entry.displayName)
-            setSelection(text.length)
-        }
-        AlertDialog.Builder(requireContext())
-            .setTitle("Rename PDF")
-            .setView(input)
-            .setPositiveButton("Rename") { _, _ ->
-                val newName = input.text.toString()
-                if (newName.isNotBlank() && newName != entry.displayName) {
-                    repository.getById(setlistId ?: "")?.let { sl ->
-                        val updatedEntries = sl.entries.map { 
-                            if (it.id == entry.id) it.copy(displayName = newName) else it 
-                        }
-                        repository.save(sl.copy(entries = updatedEntries))
-                        loadSetlist()
-                    }
-                }
+        PdfRenameDialog.show(requireContext(), entry.displayName) { newName ->
+            if (PdfRenameRepository(requireContext()).rename(entry.pdfUri, newName)) {
+                loadSetlist()
+                Toast.makeText(requireContext(), "PDF renamed", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(requireContext(), "Could not rename this PDF", Toast.LENGTH_SHORT).show()
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+        }
     }
 
     private fun showMoveToDialog(entry: SetlistEntry) {
@@ -413,9 +412,9 @@ class SetlistDetailFragment : Fragment() {
 
     private fun loadSetlist() {
         val setlist = repository.getById(setlistId ?: "")
-        val entries = setlist?.entries?.sortedBy { it.orderIndex } ?: emptyList()
+        val entries = sortController.sort(setlist?.entries.orEmpty())
         adapter.setSelectionState(isSelectionMode, selectedIds)
-        adapter.submitList(entries)
+        adapter.submitEntries(entries)
         binding.tvEmptyState.visibility = if (entries.isEmpty()) View.VISIBLE else View.GONE
     }
 

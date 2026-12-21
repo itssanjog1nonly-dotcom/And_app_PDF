@@ -9,6 +9,7 @@ import com.sanjog.pdfscrollreader.util.toDisplayName
 
 class RecentlyOpenedRepository(private val context: Context) {
     private val prefs = context.getSharedPreferences("recently_opened", Context.MODE_PRIVATE)
+    private val displayNames = PdfDisplayNameRepository(context)
     private val gson = Gson()
     private val key = "entries"
 
@@ -24,13 +25,13 @@ class RecentlyOpenedRepository(private val context: Context) {
         val uriString = uri.toString()
         val existingIndex = current.indexOfFirst { it.uri == uriString }
         
-        val displayName = uri.toDisplayName(context)
         val now = System.currentTimeMillis()
         
         if (existingIndex != -1) {
             val existing = current.removeAt(existingIndex)
-            current.add(0, existing.copy(lastOpened = now, displayName = displayName))
+            current.add(0, existing.copy(lastOpened = now))
         } else {
+            val displayName = displayNames.getDisplayName(uriString, uri.toDisplayName(context))
             current.add(0, RecentlyOpenedEntry(uriString, displayName, now))
         }
         
@@ -49,7 +50,7 @@ class RecentlyOpenedRepository(private val context: Context) {
             val existing = current.removeAt(existingIndex)
             current.add(0, existing.copy(lastOpened = now, lastModified = now))
         } else {
-            val displayName = uri.toDisplayName(context)
+            val displayName = displayNames.getDisplayName(uriString, uri.toDisplayName(context))
             current.add(0, RecentlyOpenedEntry(uriString, displayName, now, now))
         }
         
@@ -65,7 +66,7 @@ class RecentlyOpenedRepository(private val context: Context) {
             val entry = current.removeAt(index)
             current.add(0, entry.copy(lastOpened = now, scrollPosition = scrollPosition))
         } else {
-            val displayName = uri.toDisplayName(context)
+            val displayName = displayNames.getDisplayName(uriString, uri.toDisplayName(context))
             current.add(0, RecentlyOpenedEntry(uriString, displayName, now, scrollPosition = scrollPosition))
         }
         save(current.take(20))
@@ -73,6 +74,17 @@ class RecentlyOpenedRepository(private val context: Context) {
 
     fun getLastPosition(uri: Uri): Int {
         return getAll().find { it.uri == uri.toString() }?.scrollPosition ?: 0
+    }
+
+    fun renameDisplayName(uri: String, displayName: String): Boolean {
+        val entries = getAll().toMutableList()
+        val index = entries.indexOfFirst { it.uri == uri }
+        if (index < 0) return false
+        if (entries[index].displayName != displayName) {
+            entries[index] = entries[index].copy(displayName = displayName)
+            save(entries)
+        }
+        return true
     }
 
     fun clear() {

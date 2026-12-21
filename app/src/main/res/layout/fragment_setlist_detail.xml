@@ -99,6 +99,23 @@
             </LinearLayout>
         </com.google.android.material.appbar.AppBarLayout>
 
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_sort_entries"
+            style="?attr/materialButtonOutlinedStyle"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:layout_marginTop="8dp"
+            android:layout_marginEnd="16dp"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:paddingHorizontal="12dp"
+            android:text="Sort: Manual"
+            android:textSize="12sp"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintTop_toBottomOf="@id/appbar_layout"
+            app:strokeColor="@color/colorGlassBorder" />
+
         <androidx.recyclerview.widget.RecyclerView
             android:id="@+id/rv_entries"
             android:layout_width="0dp"
@@ -108,7 +125,7 @@
             app:layout_constraintBottom_toBottomOf="parent"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toStartOf="parent"
-            app:layout_constraintTop_toBottomOf="@id/appbar_layout"
+            app:layout_constraintTop_toBottomOf="@id/btn_sort_entries"
             tools:listitem="@layout/item_setlist_entry" />
 
         <TextView

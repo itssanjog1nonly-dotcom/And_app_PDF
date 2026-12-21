@@ -43,6 +43,34 @@ class SetlistRepository(
         save(setlist.copy(name = newName))
     }
 
+    fun renamePdf(pdfUri: String, displayName: String): Boolean {
+        val name = displayName.trim()
+        if (name.isEmpty()) return false
+
+        val setlists = readAll()
+        var found = false
+        var changed = false
+        val updatedSetlists = setlists.map { setlist ->
+            val updatedEntries = setlist.entries.map { entry ->
+                if (entry.pdfUri == pdfUri) {
+                    found = true
+                    if (entry.displayName != name) {
+                        changed = true
+                        entry.copy(displayName = name)
+                    } else {
+                        entry
+                    }
+                } else {
+                    entry
+                }
+            }
+            if (updatedEntries == setlist.entries) setlist else setlist.copy(entries = updatedEntries)
+        }.toMutableList()
+
+        if (found && changed) writeAll(updatedSetlists)
+        return found
+    }
+
     fun addEntry(setlistId: String, entry: SetlistEntry) {
         val setlist = getById(setlistId) ?: return
         val updatedEntries = setlist.entries.toMutableList().apply {

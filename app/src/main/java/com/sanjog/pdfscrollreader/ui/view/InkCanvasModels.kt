@@ -64,48 +64,37 @@ data class Stroke(
     }
 
     fun updatePath(delegate: PageDelegate?, force: Boolean = false) {
-        if (delegate != null) {
-            val currentBounds = delegate.getPageBounds(pageIndex)
-            if (!force && lastProjectedBounds != null && currentBounds != null &&
-                kotlin.math.abs(currentBounds.left - lastProjectedBounds!!.left) < 0.01f &&
-                kotlin.math.abs(currentBounds.top - lastProjectedBounds!!.top) < 0.01f &&
-                kotlin.math.abs(currentBounds.width() - lastProjectedBounds!!.width()) < 0.01f &&
-                kotlin.math.abs(currentBounds.height() - lastProjectedBounds!!.height()) < 0.01f &&
-                !path.isEmpty) return
-            if (currentBounds != null) lastProjectedBounds = RectF(currentBounds)
-            path.reset()
-            if (points.isEmpty()) { cachedScreenBounds.setEmpty(); return }
-            val first = delegate.projectPoint(pageIndex, points[0].x, points[0].y)
-            if (first.x > -999f && first.y > -999f) {
-                path.moveTo(first.x, first.y)
-                for (i in 1 until points.size) {
-                    val p = delegate.projectPoint(pageIndex, points[i].x, points[i].y)
-                    path.lineTo(p.x, p.y)
-                }
-                path.computeBounds(cachedScreenBounds, true)
-                return
-            }
-        }
-        path.reset()
-        if (points.isEmpty()) { cachedScreenBounds.setEmpty(); return }
-        path.moveTo(points[0].x, points[0].y)
-        for (i in 1 until points.size) {
-            path.lineTo(points[i].x, points[i].y)
+        val bounds = delegate?.getPageBounds(pageIndex)
+        if (!force && bounds != null && lastProjectedBounds == bounds && !path.isEmpty) return
+        lastProjectedBounds = bounds?.let { RectF(it) }
+        path.rewind()
+        cachedScreenBounds.setEmpty()
+        if (points.isEmpty() || (delegate != null && bounds == null)) return
+        for ((index, point) in points.withIndex()) {
+            val x = if (bounds != null) bounds.left + point.x * bounds.width() else point.x
+            val y = if (bounds != null) bounds.top + point.y * bounds.height() else point.y
+            if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
         }
         path.computeBounds(cachedScreenBounds, true)
+        // Horizontal and vertical strokes still need a nonempty selection target.
+        if (cachedScreenBounds.isEmpty) cachedScreenBounds.inset(-1f, -1f)
     }
-
     fun intersects(x: Float, y: Float, tolerance: Float, delegate: PageDelegate?): Boolean {
-        if (delegate == null) return false
+        if (delegate == null || delegate.getPageBounds(pageIndex) == null || points.isEmpty()) return false
         updatePath(delegate)
-        val bounds = RectF()
-        path.computeBounds(bounds, true)
-        if (!bounds.intersects(x - tolerance, y - tolerance, x + tolerance, y + tolerance)) return false
-        for (pointNorm in points) {
-            val point = delegate.projectPoint(pageIndex, pointNorm.x, pointNorm.y)
-            val dx = point.x - x
-            val dy = point.y - y
-            if (dx * dx + dy * dy <= tolerance * tolerance) return true
+        if (!cachedScreenBounds.intersects(x - tolerance, y - tolerance, x + tolerance, y + tolerance)) return false
+        var a = delegate.projectPoint(pageIndex, points.first().x, points.first().y)
+        for (point in points) {
+            val b = delegate.projectPoint(pageIndex, point.x, point.y)
+            val dx = b.x - a.x
+            val dy = b.y - a.y
+            val lengthSquared = dx * dx + dy * dy
+            val t = if (lengthSquared == 0f) 0f else
+                (((x - a.x) * dx + (y - a.y) * dy) / lengthSquared).coerceIn(0f, 1f)
+            val ex = x - a.x - t * dx
+            val ey = y - a.y - t * dy
+            if (ex * ex + ey * ey <= tolerance * tolerance) return true
+            a = b
         }
         return false
     }
@@ -186,16 +175,10 @@ data class ShapeAnnotation(
     fun updatePath(delegate: PageDelegate?, force: Boolean = false) {
         if (delegate == null) return
         val currentBounds = delegate.getPageBounds(pageIndex)
-        if (!force && lastProjectedBounds != null && currentBounds != null &&
-            kotlin.math.abs(currentBounds.left - lastProjectedBounds!!.left) < 0.01f &&
-            kotlin.math.abs(currentBounds.top - lastProjectedBounds!!.top) < 0.01f &&
-            kotlin.math.abs(currentBounds.width() - lastProjectedBounds!!.width()) < 0.01f &&
-            kotlin.math.abs(currentBounds.height() - lastProjectedBounds!!.height()) < 0.01f &&
-            !path.isEmpty) return
-        
-        if (currentBounds != null) lastProjectedBounds = RectF(currentBounds)
-        path.reset()
-
+        if (!force && currentBounds != null && lastProjectedBounds == currentBounds && !path.isEmpty) return
+        lastProjectedBounds = currentBounds?.let { RectF(it) }
+        path.rewind()
+        if (currentBounds == null) return
         if (shapeType == ShapeType.FREEFORM && points != null && points.isNotEmpty()) {
             val start = delegate.projectPoint(pageIndex, points[0].x, points[0].y)
             path.moveTo(start.x, start.y)
@@ -207,15 +190,14 @@ data class ShapeAnnotation(
         } else {
             val topLeft = delegate.projectPoint(pageIndex, normLeft, normTop)
             val bottomRight = delegate.projectPoint(pageIndex, normRight, normBottom)
-            if (topLeft.x > -999f && bottomRight.x > -999f) {
-                val rect = RectF(topLeft.x, topLeft.y, bottomRight.x, bottomRight.y)
-                if (shapeType == ShapeType.RECTANGLE) path.addRect(rect, android.graphics.Path.Direction.CW)
-                else path.addOval(rect, android.graphics.Path.Direction.CW)
-            }
+            val rect = RectF(topLeft.x, topLeft.y, bottomRight.x, bottomRight.y)
+            if (shapeType == ShapeType.RECTANGLE) path.addRect(rect, Path.Direction.CW)
+            else path.addOval(rect, Path.Direction.CW)
         }
     }
 
     fun intersects(x: Float, y: Float, tolerance: Float, delegate: PageDelegate): Boolean {
+        if (delegate.getPageBounds(pageIndex) == null) return false
         if (shapeType == ShapeType.FREEFORM && points != null && points.isNotEmpty()) {
             val path = Path()
             val start = delegate.projectPoint(pageIndex, points[0].x, points[0].y)
@@ -233,7 +215,6 @@ data class ShapeAnnotation(
         }
         val topLeft = delegate.projectPoint(pageIndex, normLeft, normTop)
         val bottomRight = delegate.projectPoint(pageIndex, normRight, normBottom)
-        if (topLeft.x < -10000f || topLeft.y < -10000f || bottomRight.x < -10000f || bottomRight.y < -10000f) return false
         val screenRect = RectF(topLeft.x, topLeft.y, bottomRight.x, bottomRight.y)
         return if (shapeType == ShapeType.RECTANGLE) {
             val checkRect = RectF(screenRect.left - tolerance, screenRect.top - tolerance, screenRect.right + tolerance, screenRect.bottom + tolerance)
@@ -271,12 +252,10 @@ fun getShapeScreenBounds(
         return RectF(shape.normLeft, shape.normTop, shape.normRight, shape.normBottom)
     }
 
+    // At high zoom a visible page can legitimately start thousands of pixels offscreen.
+    if (delegate.getPageBounds(shape.pageIndex) == null) return null
     val topLeft = delegate.projectPoint(shape.pageIndex, shape.normLeft, shape.normTop)
     val bottomRight = delegate.projectPoint(shape.pageIndex, shape.normRight, shape.normBottom)
-    if (topLeft.x <= -999f || topLeft.y <= -999f || bottomRight.x <= -999f || bottomRight.y <= -999f) {
-        return null
-    }
-
     return RectF(
         minOf(topLeft.x, bottomRight.x),
         minOf(topLeft.y, bottomRight.y),

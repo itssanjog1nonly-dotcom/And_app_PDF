@@ -1,6 +1,10 @@
 package com.sanjog.pdfscrollreader.ui.fragment
 
 import android.util.Log
+import android.os.Build
+import androidx.annotation.RequiresExtension
+import androidx.pdf.PdfDocument
+import com.sanjog.pdfscrollreader.ui.fragment.pdfviewer.PdfPlaybackTiles
 import androidx.pdf.ExperimentalPdfApi
 import androidx.pdf.PdfWriteHandle
 import androidx.pdf.ink.EditablePdfViewerFragment
@@ -10,6 +14,7 @@ import androidx.pdf.view.PdfView
  * A custom subclass of EditablePdfViewerFragment to expose lifecycle callbacks
  * for saving and applying edits.
  */
+@RequiresExtension(extension = Build.VERSION_CODES.S, version = 18)
 class AppEditablePdfViewerFragment : EditablePdfViewerFragment() {
 
     companion object {
@@ -38,6 +43,7 @@ class AppEditablePdfViewerFragment : EditablePdfViewerFragment() {
         fun onApplyEditsSuccess(handle: PdfWriteHandle)
         fun onApplyEditsFailed(throwable: Throwable)
         fun onDocumentLoaded()
+        fun onDocumentLoadFailed(throwable: Throwable)
         fun onPdfViewCreated(pdfView: PdfView)
     }
 
@@ -53,17 +59,7 @@ class AppEditablePdfViewerFragment : EditablePdfViewerFragment() {
     }
 
     val pageCount: Int
-        get() = currentPdfView?.let { view ->
-            try {
-                val modelField = view.javaClass.getDeclaredField("mModel")
-                modelField.isAccessible = true
-                val model = modelField.get(view)
-                val countMethod = model.javaClass.getMethod("getPageCount")
-                countMethod.invoke(model) as Int
-            } catch (e: Exception) {
-                0
-            }
-        } ?: 0
+        get() = currentPdfView?.pdfDocument?.pageCount ?: 0
 
     fun getPageBounds(pageIndex: Int): android.graphics.RectF? {
         return currentPdfView?.let { view ->
@@ -77,28 +73,7 @@ class AppEditablePdfViewerFragment : EditablePdfViewerFragment() {
         }
     }
 
-    /**
-     * Expose the protected computeVerticalScrollRange from PdfView
-     */
-    fun getPdfScrollRange(): Int {
-        return currentPdfView?.let { view ->
-            // Use reflection if we can't cast or call directly due to visibility
-            try {
-                val method = view.javaClass.getMethod("computeVerticalScrollRange")
-                method.isAccessible = true
-                method.invoke(view) as Int
-            } catch (e: Exception) {
-                // Fallback to protected access if the method is found but inaccessible normally
-                try {
-                    val method = android.view.View::class.java.getDeclaredMethod("computeVerticalScrollRange")
-                    method.isAccessible = true
-                    method.invoke(view) as Int
-                } catch (e2: Exception) {
-                    view.height
-                }
-            }
-        } ?: 0
-    }
+    fun getPdfScrollRange(): Int = currentPdfView?.let(PdfPlaybackTiles::range) ?: 0
 
     override fun onApplyEditsSuccess(handle: PdfWriteHandle) {
         Log.d("AppEditablePdfFragment", "onApplyEditsSuccess")
@@ -112,12 +87,19 @@ class AppEditablePdfViewerFragment : EditablePdfViewerFragment() {
         super.onApplyEditsFailed(throwable)
     }
 
-    override fun onLoadDocumentSuccess() {
-        super.onLoadDocumentSuccess()
+    override fun onLoadDocumentSuccess(document: PdfDocument) {
+        super.onLoadDocumentSuccess(document)
         listener?.onDocumentLoaded()
     }
 
+    override fun onLoadDocumentError(error: Throwable) {
+        super.onLoadDocumentError(error)
+        Log.e("AppEditablePdfFragment", "PDF document load failed", error)
+        listener?.onDocumentLoadFailed(error)
+    }
+
     override fun onDestroyView() {
+        listener = null
         currentPdfView = null
         super.onDestroyView()
     }

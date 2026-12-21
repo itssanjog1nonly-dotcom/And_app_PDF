@@ -1,14 +1,14 @@
 package com.sanjog.pdfscrollreader.util
 
 import android.content.Context
+import android.util.AtomicFile
 import android.util.Log
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
 import com.google.gson.reflect.TypeToken
 import com.sanjog.pdfscrollreader.data.model.AnnotationData
 import java.io.File
-import java.io.FileReader
-import java.io.FileWriter
+import java.io.FileNotFoundException
 
 object AnnotationSerializer {
     private const val TAG = "AnnotationSerializer"
@@ -22,28 +22,30 @@ object AnnotationSerializer {
         return File(dir, "$pdfHash.json")
     }
 
+    @Synchronized
     fun saveToFile(context: Context, data: AnnotationData) {
         try {
             val file = getFile(context, data.pdfPath)
-            val json = gson.toJson(data)
-            FileWriter(file).use { writer ->
-                writer.write(json)
+            val json = gson.toJson(data).toByteArray()
+            val atomic = AtomicFile(file)
+            val output = atomic.startWrite()
+            try {
+                output.write(json)
+                atomic.finishWrite(output)
+            } catch (error: Exception) {
+                atomic.failWrite(output)
+                throw error
             }
-            Log.d(TAG, "Successfully saved annotations to ${file.absolutePath}. Size: ${json.length} bytes")
         } catch (e: Exception) {
             Log.e(TAG, "CRITICAL ERROR: Failed to save annotations", e)
         }
     }
 
+    @Synchronized
     fun loadFromFile(context: Context, pdfHash: String): AnnotationData? {
         try {
             val file = getFile(context, pdfHash)
-            if (!file.exists()) {
-                Log.w(TAG, "No annotation file found at ${file.absolutePath}")
-                return null
-            }
-
-            FileReader(file).use { reader ->
+            AtomicFile(file).openRead().bufferedReader().use { reader ->
                 // Use explicit TypeToken to force Map<Int, ...> instead of Map<String, ...>
                 val type = object : TypeToken<AnnotationData>() {}.type
                 val data: AnnotationData? = gson.fromJson(reader, type)
@@ -56,18 +58,18 @@ object AnnotationSerializer {
                     return null
                 }
             }
+        } catch (_: FileNotFoundException) {
+            return null
         } catch (e: Exception) {
             Log.e(TAG, "CRITICAL ERROR: Failed to load annotations", e)
             return null
         }
     }
 
+    @Synchronized
     fun deleteFile(context: Context, pdfHash: String) {
         try {
-            val file = getFile(context, pdfHash)
-            if (file.exists() && file.delete()) {
-                Log.d(TAG, "Deleted annotation file: ${file.absolutePath}")
-            }
+            AtomicFile(getFile(context, pdfHash)).delete()
         } catch (e: Exception) {
             Log.e(TAG, "Failed to delete annotation file", e)
         }

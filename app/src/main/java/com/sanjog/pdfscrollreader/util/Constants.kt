@@ -23,6 +23,6 @@ object Constants {
     const val MIN_ZOOM = 0.5f
     const val MAX_ZOOM = 5.0f
 
-    const val DEFAULT_SCROLL_DURATION_MS = 30_000L
+    const val DEFAULT_SCROLL_DURATION_MS = 255_000L
     const val MAX_UNDO_STACK_SIZE = 20
 }

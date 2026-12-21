@@ -14,9 +14,7 @@ class InkSelectionHandler(private val view: InkCanvasView) {
         var isStroke = false
 
         for (stroke in view.strokes.reversed()) {
-            stroke.updatePath(delegate, force = true)
-            val bounds = RectF(stroke.cachedScreenBounds).apply { inset(-tolerance, -tolerance) }
-            if (stroke.intersects(x, y, tolerance, delegate) || bounds.contains(x, y)) {
+            if (stroke.intersects(x, y, tolerance + stroke.strokeWidth * view.currentZoom / 2, delegate)) {
                 foundId = stroke.id
                 isStroke = true
                 break
@@ -156,8 +154,8 @@ class InkSelectionHandler(private val view: InkCanvasView) {
     fun getSelectionBounds(): RectF? {
         var left = Float.MAX_VALUE
         var top = Float.MAX_VALUE
-        var right = Float.MIN_VALUE
-        var bottom = Float.MIN_VALUE
+        var right = -Float.MAX_VALUE
+        var bottom = -Float.MAX_VALUE
         var hasBounds = false
 
         val delegate = view.pageDelegate
@@ -193,7 +191,7 @@ class InkSelectionHandler(private val view: InkCanvasView) {
 
     fun commitStateChange() {
         if (capturedStrokes.isEmpty() && capturedShapes.isEmpty()) return
-        val snapshot = Pair(capturedStrokes.map { it.deepCopy() }, capturedShapes.map { it.deepCopy() })
+        val snapshot = Pair(capturedStrokes, capturedShapes)
         view.pushUndoSnapshot(snapshot)
         capturedStrokes = emptyList()
         capturedShapes = emptyList()
@@ -220,6 +218,7 @@ class InkSelectionHandler(private val view: InkCanvasView) {
                 if (index != -1) {
                     view.shapes[index] = shape.copy(
                         strokeColor = color ?: shape.strokeColor,
+                        fillColor = if (color != null && shape.fillColor == shape.strokeColor) color else shape.fillColor,
                         strokeWidth = width ?: shape.strokeWidth,
                         fillAlpha = alpha ?: shape.fillAlpha
                     ).apply { invalidateCache() }

@@ -7,6 +7,28 @@ import android.net.Uri
 import java.security.MessageDigest
 
 object SaftUtil {
+    fun hasPersistedReadPermission(context: Context, uri: Uri): Boolean {
+        if (uri.scheme != "content") return true
+        return context.contentResolver.persistedUriPermissions.any {
+            it.uri == uri && it.isReadPermission
+        }
+    }
+
+    fun ensurePersistedReadPermission(context: Context, uri: Uri): Boolean {
+        if (hasPersistedReadPermission(context, uri)) return true
+        if (uri.scheme != "content") return true
+
+        return try {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+            hasPersistedReadPermission(context, uri)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun openPdfPicker(): Intent {
         return Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)

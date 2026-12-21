@@ -12,7 +12,8 @@ import com.sanjog.pdfscrollreader.databinding.ItemSetlistEntryBinding
 class SetlistEntryAdapter(
     private val onItemClick: (SetlistEntry) -> Unit,
     private val onDeleteClick: (SetlistEntry) -> Unit,
-    private val onLongClick: (SetlistEntry) -> Unit
+    private val onLongClick: (SetlistEntry) -> Unit,
+    private val onMoreClick: (SetlistEntry) -> Unit
 ) : ListAdapter<SetlistEntry, SetlistEntryAdapter.ViewHolder>(DiffCallback) {
 
     private var isSelectionMode = false
@@ -38,7 +39,13 @@ class SetlistEntryAdapter(
         val currentList = currentList.toMutableList()
         val item = currentList.removeAt(fromPosition)
         currentList.add(toPosition, item)
-        submitList(currentList)
+        submitEntries(currentList)
+    }
+
+    fun submitEntries(entries: List<SetlistEntry>) {
+        submitList(entries) {
+            if (itemCount > 0) notifyItemRangeChanged(0, itemCount)
+        }
     }
 
     inner class ViewHolder(private val binding: ItemSetlistEntryBinding) : RecyclerView.ViewHolder(binding.root) {
@@ -58,6 +65,7 @@ class SetlistEntryAdapter(
             val isSelected = selectedIds.contains(item.id)
             if (isSelectionMode) {
                 binding.btnDelete.visibility = View.GONE
+                binding.btnMore.visibility = View.GONE
                 binding.root.alpha = if (isSelected) 1.0f else 0.5f
                 binding.root.strokeWidth = if (isSelected) 3 else 1
                 binding.root.strokeColor = if (isSelected) {
@@ -69,12 +77,14 @@ class SetlistEntryAdapter(
                 binding.tvIndex.text = if (isSelected) "✓" else index.toString()
             } else {
                 binding.btnDelete.visibility = View.VISIBLE
+                binding.btnMore.visibility = View.VISIBLE
                 binding.root.alpha = 1.0f
                 binding.root.strokeWidth = 1
                 binding.root.strokeColor = binding.root.context.getColor(com.sanjog.pdfscrollreader.R.color.colorGlassBorder)
                 binding.tvIndex.text = index.toString()
             }
 
+            binding.btnMore.setOnClickListener { onMoreClick(item) }
             binding.root.setOnClickListener { onItemClick(item) }
             binding.root.setOnLongClickListener { 
                 onLongClick(item)

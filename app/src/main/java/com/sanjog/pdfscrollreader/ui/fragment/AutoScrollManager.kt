@@ -4,29 +4,31 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.view.View
-import android.widget.LinearLayout
-import android.widget.NumberPicker
-import android.widget.TextView
-import android.view.Gravity
-import androidx.appcompat.app.AlertDialog
+import com.sanjog.pdfscrollreader.R
 import androidx.pdf.view.PdfView
+import com.sanjog.pdfscrollreader.ui.fragment.pdfviewer.PlaybackClock
+import com.sanjog.pdfscrollreader.ui.fragment.pdfviewer.PlaybackSettingsDialog
 import com.sanjog.pdfscrollreader.databinding.FragmentPdfViewerBinding
+import com.sanjog.pdfscrollreader.ui.fragment.pdfviewer.PdfPlaybackTiles
+import com.sanjog.pdfscrollreader.util.Constants
 
 class AutoScrollManager(
     private val context: Context,
-    private val binding: FragmentPdfViewerBinding,
+    binding: FragmentPdfViewerBinding,
     private val pdfUriString: String?,
     private var pdfViewerFragment: PdfViewerFragment? = null,
     private val onIsPlayingChanged: (Boolean) -> Unit
 ) {
-    var durationSeconds: Int = 180
+    var durationSeconds: Int = (Constants.DEFAULT_SCROLL_DURATION_MS / 1000L).toInt()
     private val scrollHandler = Handler(Looper.getMainLooper())
     private var scrollRunnable: Runnable? = null
     private var _binding: FragmentPdfViewerBinding? = binding
-    private val bindingSafe: FragmentPdfViewerBinding? get() = _binding
-
+    private val settings = context.getSharedPreferences("pdf_scroll_settings", Context.MODE_PRIVATE)
+    private var leadInSeconds = 3
+    private var hasStarted = false
+    private var displayedCount = -1
     private var targetPdfView: PdfView? = null
+    private val tiles = PdfPlaybackTiles()
 
     var isPlaying = false
         private set(value) {
@@ -36,12 +38,17 @@ class AutoScrollManager(
 
     var isDrawing = false
     var isUserTouching = false
-    var isSimulatingTouch = false
     var lastUserInteractionTime = 0L
     private val USER_SCROLL_COOLDOWN_MS = 700L
 
     init {
-        loadDurationSetting()
+        if (pdfUriString != null) {
+            durationSeconds = settings.getInt("${pdfUriString}_duration", durationSeconds).coerceIn(10, 3600)
+            leadInSeconds = settings.getInt("${pdfUriString}_lead_in", leadInSeconds)
+                .coerceIn(0, PlaybackSettingsDialog.MAX_LEAD_IN)
+        }
+        binding.tvDurationDisplay.contentDescription = context.getString(R.string.scroll_settings)
+        binding.tvLengthLabel.setOnClickListener { showDurationPickerDialog {} }
         updateDurationDisplay()
     }
 
@@ -54,24 +61,9 @@ class AutoScrollManager(
     }
 
     fun onDestroy() {
-        stopAutoScroll()
+        stopAutoScroll(refreshPdf = false)
         _binding = null
         targetPdfView = null
-    }
-
-    private fun simulateDragNudge(view: View) {
-        isSimulatingTouch = true
-        val time = SystemClock.uptimeMillis()
-        val x = view.width / 2f
-        val y = view.height / 2f
-        val dragDistance = 80f // Drag finger UP to scroll DOWN
-        
-        view.dispatchTouchEvent(android.view.MotionEvent.obtain(time, time, android.view.MotionEvent.ACTION_DOWN, x, y, 0))
-        view.dispatchTouchEvent(android.view.MotionEvent.obtain(time, time + 10, android.view.MotionEvent.ACTION_MOVE, x, y - dragDistance, 0))
-        view.dispatchTouchEvent(android.view.MotionEvent.obtain(time, time + 20, android.view.MotionEvent.ACTION_UP, x, y - dragDistance, 0))
-        
-        // Reset flag safely after gesture completes
-        scrollHandler.postDelayed({ isSimulatingTouch = false }, 150)
     }
 
     fun toggleAutoScroll() {
@@ -80,103 +72,69 @@ class AutoScrollManager(
     }
 
     fun startAutoScroll() {
-        val pdfView = targetPdfView ?: run {
-            android.util.Log.e("AUTOSCROLL_DIAG", "Cannot start: targetPdfView is null")
-            isPlaying = false
-            return
-        }
+        val pdfView = targetPdfView ?: return
+        if (isPlaying || !pdfView.isAttachedToWindow || pdfView.height == 0 || pdfView.pdfDocument == null) return
 
-        if (pdfView.height == 0) {
-            android.util.Log.d("AUTOSCROLL_DIAG", "PdfView not laid out yet, deferring start")
-            pdfView.post { startAutoScroll() }
-            return
-        }
-
-        if (isPlaying) return
-        
+        val clock = PlaybackClock(leadInSeconds, resume = hasStarted && pdfView.scrollY > 0)
+        if (!isUserTouching) lastUserInteractionTime = 0L
         isPlaying = true
+        _binding?.root?.keepScreenOn = true
+        showCountdown(clock.countdown)
+        tiles.refresh(pdfView)
 
         scrollRunnable = object : Runnable {
-            private var lastFrameTime = 0L
-            private var stallFrames = 0
-            private var accumulatedScroll = 0f
+            private var lastFrameTime = SystemClock.uptimeMillis()
+            private var stalledSince: Long? = null
 
             override fun run() {
+                if (!isPlaying || scrollRunnable !== this) return
+                if (!pdfView.isAttachedToWindow || pdfView !== targetPdfView) {
+                    stopAutoScroll(refreshPdf = false)
+                    return
+                }
                 try {
-                    if (!isPlaying) return
                     val now = SystemClock.uptimeMillis()
-                    
-                    if (lastFrameTime == 0L) {
-                        lastFrameTime = now
-                    }
-
-                    val shouldPause = isUserTouching || isDrawing || (now - lastUserInteractionTime < USER_SCROLL_COOLDOWN_MS)
-                    
-                    if (shouldPause) {
-                        lastFrameTime = now
-                        scrollHandler.postDelayed(this, 16)
-                        return
-                    }
-
-                    val viewToScroll = targetPdfView ?: return
-
-                    // 1. Semantic Speed Calculation
-                    val totalDistance = pdfViewerFragment?.getEstimatedTotalDistance() ?: computePdfViewVerticalScrollRange(viewToScroll).toFloat()
-                    if (totalDistance <= 0f) {
-                        android.util.Log.e("AUTOSCROLL_DIAG", "Total distance is 0! Waiting for layout...")
-                        lastFrameTime = now
-                        scrollHandler.postDelayed(this, 16)
-                        return
-                    }
-
-                    val totalDurationMillis = durationSeconds * 1000L
-                    val pixelsPerMs = totalDistance / totalDurationMillis
-                    val deltaTime = now - lastFrameTime
+                    val delta = now - lastFrameTime
                     lastFrameTime = now
-
-                    accumulatedScroll += pixelsPerMs * deltaTime
-                    val scrollStep = accumulatedScroll.toInt()
-                    
-                    // Log diagnostics periodically (approx every 10th frame)
-                    if (SystemClock.uptimeMillis() % 160 < 20) {
-                        android.util.Log.d("AUTOSCROLL_DIAG", "Dist: $totalDistance, Step: $scrollStep, Acc: $accumulatedScroll, Stall: $stallFrames")
-                    }
-
-                    // 2. Apply Scroll and Track Stalls
-                    if (scrollStep > 0) {
-                        val startOffset = computePdfViewVerticalScrollOffset(viewToScroll)
-                        viewToScroll.scrollBy(0, scrollStep)
-                        val endOffset = computePdfViewVerticalScrollOffset(viewToScroll)
-                        
-                        if (startOffset == endOffset) {
-                            stallFrames++
-                        } else {
-                            stallFrames = 0
+                    val paused = isUserTouching || isDrawing ||
+                        now - lastUserInteractionTime < USER_SCROLL_COOLDOWN_MS
+                    if (paused) {
+                        stalledSince = null
+                    } else {
+                        val distance = pdfViewerFragment?.getEstimatedTotalDistance()
+                            ?: PdfPlaybackTiles.range(pdfView).toFloat()
+                        val step = clock.step(delta, distance, durationSeconds)
+                        showCountdown(clock.countdown)
+                        if (step > 0) {
+                            val start = pdfView.scrollY
+                            pdfView.scrollBy(0, step)
+                            if (pdfView.scrollY != start) {
+                                hasStarted = true
+                                stalledSince = null
+                                tiles.onScroll(pdfView, now)
+                                if (pdfView.scrollY >= distance.toInt() && pdfViewerFragment?.isLastPageVisible() == true) {
+                                    stopAutoScroll()
+                                    return
+                                }
+                            } else if (pdfViewerFragment?.isLastPageVisible() == true) {
+                                stopAutoScroll()
+                                return
+                            } else if (stalledSince == null) {
+                                stalledSince = now
+                                tiles.refresh(pdfView)
+                            }
+                        } else if (distance <= 0f && stalledSince == null) {
+                            stalledSince = now
                         }
-                        accumulatedScroll -= scrollStep
-                    }
-
-                    // 3. True Bottom Detection & Lazy-Load Breakthrough
-                    if (stallFrames >= 15) {
-                        val isLastVisible = pdfViewerFragment?.isLastPageVisible() == true
-                        
-                        // Safety Net: If we stall for 60 frames (~1 second), stop entirely so we don't nudge forever.
-                        if (isLastVisible || stallFrames >= 60) {
-                            android.util.Log.d("AUTOSCROLL_DIAG", "State: STOPPED. LastVisible: $isLastVisible, Stalls: $stallFrames")
+                        // Give pending page metadata a chance to arrive, never inject a fling.
+                        if (now - (stalledSince ?: now) >= 1500) {
                             stopAutoScroll()
                             return
-                        } else {
-                            // We are stalled at a boundary but NOT at the last page (or page count is unknown).
-                            // Force a load using a simulated touch event!
-                            if (stallFrames % 15 == 0) {
-                                simulateDragNudge(viewToScroll)
-                            }
                         }
                     }
-
                     scrollHandler.postDelayed(this, 16)
                 } catch (e: Exception) {
-                    android.util.Log.e("AUTOSCROLL_DIAG", "Crash in scroll loop", e)
+                    android.util.Log.e("AutoScrollManager", "Scroll failed", e)
                     stopAutoScroll()
                 }
             }
@@ -184,33 +142,29 @@ class AutoScrollManager(
         scrollHandler.post(scrollRunnable!!)
     }
 
-    private fun computePdfViewVerticalScrollRange(pdfView: PdfView): Int {
-        return try {
-            val method = View::class.java.getDeclaredMethod("computeVerticalScrollRange")
-            method.isAccessible = true
-            method.invoke(pdfView) as Int
-        } catch (e: Exception) {
-            pdfView.height // Fallback
-        }
+    private fun showCountdown(count: Int) {
+        if (displayedCount == count) return
+        displayedCount = count
+        _binding?.tvLengthLabel?.text = if (count == 0) context.getString(R.string.scroll_length)
+            else context.getString(R.string.scroll_countdown, count)
     }
-
-    private fun computePdfViewVerticalScrollOffset(pdfView: PdfView): Int {
-        return try {
-            val method = View::class.java.getDeclaredMethod("computeVerticalScrollOffset")
-            method.isAccessible = true
-            method.invoke(pdfView) as Int
-        } catch (e: Exception) {
-            pdfView.scrollY
-        }
-    }
-
-    fun stopAutoScroll() {
-        if (isPlaying) {
-            android.util.Log.d("AutoScrollManager", "Stopping auto-scroll")
-        }
+    fun stopAutoScroll(refreshPdf: Boolean = true) {
+        val wasPlaying = isPlaying
         isPlaying = false
+        _binding?.root?.keepScreenOn = false
+        showCountdown(0)
         scrollRunnable?.let { scrollHandler.removeCallbacks(it) }
         scrollRunnable = null
+
+        if (wasPlaying && refreshPdf) refreshPdfViewport()
+    }
+
+    fun refreshPdfViewportAfterZoom() {
+        refreshPdfViewport()
+    }
+
+    private fun refreshPdfViewport() {
+        targetPdfView?.let(tiles::refresh)
     }
 
     fun handleTimeMinus() {
@@ -226,65 +180,25 @@ class AutoScrollManager(
     }
 
     fun showDurationPickerDialog(onDurationSet: () -> Unit) {
-        val dialogLayout = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(48, 32, 48, 32)
+        if (isPlaying) stopAutoScroll()
+        PlaybackSettingsDialog.show(context, durationSeconds, leadInSeconds) { duration, delay ->
+            durationSeconds = duration
+            leadInSeconds = delay
+            saveDurationSetting()
+            updateDurationDisplay()
+            onDurationSet()
         }
-
-        val minutesPicker = NumberPicker(context).apply {
-            minValue = 0
-            maxValue = 59
-            value = durationSeconds / 60
-            wrapSelectorWheel = false
-        }
-
-        val colonLabel = TextView(context).apply {
-            text = " : "
-            textSize = 24f
-        }
-
-        val secondsPicker = NumberPicker(context).apply {
-            minValue = 0
-            maxValue = 59
-            value = durationSeconds % 60
-            wrapSelectorWheel = true
-        }
-
-        dialogLayout.addView(minutesPicker)
-        dialogLayout.addView(colonLabel)
-        dialogLayout.addView(secondsPicker)
-
-        AlertDialog.Builder(context)
-            .setTitle("Set Song Duration")
-            .setView(dialogLayout)
-            .setPositiveButton("Set") { _, _ ->
-                val mins = minutesPicker.value
-                val secs = secondsPicker.value
-                durationSeconds = (mins * 60 + secs).coerceAtLeast(10)
-                saveDurationSetting()
-                updateDurationDisplay()
-                onDurationSet()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
     }
 
     private fun saveDurationSetting() {
-        val uriKey = pdfUriString ?: return
-        val prefs = context.getSharedPreferences("pdf_scroll_settings", Context.MODE_PRIVATE)
-        prefs.edit().putInt("${uriKey}_duration", durationSeconds).apply()
-    }
-
-    private fun loadDurationSetting() {
-        val uriKey = pdfUriString ?: return
-        val prefs = context.getSharedPreferences("pdf_scroll_settings", Context.MODE_PRIVATE)
-        durationSeconds = prefs.getInt("${uriKey}_duration", 180)
+        val uri = pdfUriString ?: return
+        settings.edit()
+            .putInt("${uri}_duration", durationSeconds)
+            .putInt("${uri}_lead_in", leadInSeconds)
+            .apply()
     }
 
     private fun updateDurationDisplay() {
-        val minutes = durationSeconds / 60
-        val seconds = durationSeconds % 60
-        bindingSafe?.tvDurationDisplay?.text = String.format("%02d:%02d", minutes, seconds)
+        _binding?.tvDurationDisplay?.text = String.format(java.util.Locale.ROOT, "%02d:%02d", durationSeconds / 60, durationSeconds % 60)
     }
 }

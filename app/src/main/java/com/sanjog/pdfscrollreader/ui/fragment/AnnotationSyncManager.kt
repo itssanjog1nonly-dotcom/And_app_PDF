@@ -112,11 +112,8 @@ class AnnotationSyncManager(private val context: Context) {
             pageIndex = pageIndex,
             shapeType = when(dataShape.type) {
                 com.sanjog.pdfscrollreader.data.model.ShapeType.RECTANGLE -> ShapeType.RECTANGLE
-                else -> {
-                    // Logic to distinguish ELLIPSE vs FREEFORM if data model is limited
-                    if (dataShape.points != null && dataShape.points!!.size > 4) ShapeType.FREEFORM 
-                    else ShapeType.ELLIPSE
-                }
+                com.sanjog.pdfscrollreader.data.model.ShapeType.FREEFORM -> ShapeType.FREEFORM
+                else -> ShapeType.ELLIPSE
             },
             normLeft = dataShape.left,
             normTop = dataShape.top,

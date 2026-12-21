@@ -16,16 +16,17 @@ class InkTouchHandler(private val view: InkCanvasView) {
     private var lastTouchX: Float = 0f
     private var lastTouchY: Float = 0f
     private var selectionMoved = false
+    private var startPage: Int? = null
 
     fun handleDown(x: Float, y: Float) {
         val delegate = view.pageDelegate
         val pageIndex = delegate?.getPageIndexAtPoint(x, y) ?: -1
-        if (pageIndex == -1 && !isSelectionTool(view.currentTool) && view.currentTool != ToolType.ERASER) {
+        if (pageIndex == -1 && (!isSelectionTool(view.currentTool) || view.currentTool == ToolType.LASSO_FILL)) {
             return
         }
 
+        startPage = pageIndex
         view.onDrawingStateChangedListener?.invoke(true)
-        android.util.Log.d("INK_DEBUG", "handleDown: x=$x y=$y tool=${view.currentTool} delegate=${view.pageDelegate != null}")
 
         lastTouchX = x
         lastTouchY = y
@@ -78,6 +79,7 @@ class InkTouchHandler(private val view: InkCanvasView) {
     }
 
     fun handleMove(x: Float, y: Float) {
+        if (startPage == null) return
         if (activeDragMode == DragMode.MOVE) {
             if (!selectionMoved) {
                 view.captureInitialSelectionState()
@@ -129,6 +131,7 @@ class InkTouchHandler(private val view: InkCanvasView) {
     }
 
     fun handleUp(x: Float, y: Float) {
+        val pageIndex = startPage ?: return
         view.onDrawingStateChangedListener?.invoke(false)
         if (activeDragMode == DragMode.MOVE || activeDragMode == DragMode.RESIZE) {
             if (selectionMoved) {
@@ -139,7 +142,6 @@ class InkTouchHandler(private val view: InkCanvasView) {
         }
 
         val delegate = view.pageDelegate
-        val pageIndex = (delegate?.getPageIndexAtPoint(x, y) ?: 0).coerceAtLeast(0)
 
         when (view.currentTool) {
             ToolType.PEN, ToolType.HIGHLIGHTER -> finalizeStroke()
@@ -157,7 +159,15 @@ class InkTouchHandler(private val view: InkCanvasView) {
         resetGestureState()
     }
 
+    fun cancel() {
+        if (selectionMoved) view.commitSelectionStateChange()
+        view.activeStroke = null
+        view.onDrawingStateChangedListener?.invoke(false)
+        resetGestureState()
+    }
+
     private fun resetGestureState() {
+        startPage = null
         activeDragMode = DragMode.NONE
         activeResizeHandle = InkCanvasView.HandleType.NONE
         view.shapePreviewRect = null
@@ -180,7 +190,6 @@ class InkTouchHandler(private val view: InkCanvasView) {
                 strokeWidth = width / view.currentZoom,
                 tool = view.currentTool
             )
-        android.util.Log.d("INK_DEBUG", "startStroke: delegate=${delegate != null} firstPoint=$firstPoint")
         view.addActiveStroke(stroke)
     }
 
@@ -193,7 +202,6 @@ class InkTouchHandler(private val view: InkCanvasView) {
     }
 
     private fun finalizeStroke() {
-        android.util.Log.d("INK_DEBUG", "finalizeStroke: activeStroke=${view.activeStroke != null} totalStrokes=${view.strokes.size}")
         view.activeStroke?.let { stroke ->
             view.addStroke(stroke)
             view.activeStroke = null

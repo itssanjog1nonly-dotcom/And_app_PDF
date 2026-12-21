@@ -270,7 +270,7 @@
                 android:id="@+id/tv_duration_display"
                 android:layout_width="@dimen/duration_display_width"
                 android:layout_height="wrap_content"
-                android:text="03:40"
+                android:text="04:15"
                 android:textColor="@color/white"
                 android:textSize="@dimen/text_size_duration"
                 android:textStyle="bold"

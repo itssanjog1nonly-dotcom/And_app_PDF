@@ -2,6 +2,7 @@
 package com.sanjog.pdfscrollreader.data.repository
 
 import android.content.Context
+import com.sanjog.pdfscrollreader.util.Constants
 
 class PreferencesRepository(
     context: Context
@@ -15,7 +16,7 @@ class PreferencesRepository(
         }
 
     var scrollDurationMs: Long
-        get() = sharedPreferences.getLong(KEY_SCROLL_DURATION_MS, 30_000L)
+        get() = sharedPreferences.getLong(KEY_SCROLL_DURATION_MS, Constants.DEFAULT_SCROLL_DURATION_MS)
         set(value) {
             sharedPreferences.edit().putLong(KEY_SCROLL_DURATION_MS, value).apply()
         }

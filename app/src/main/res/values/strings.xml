@@ -1,6 +1,18 @@
 <resources>
     <string name="app_name">PdfScrollReader</string>
+    <string name="song_duration">Song duration</string>
+    <string name="minutes">Minutes</string>
+    <string name="seconds">Seconds</string>
+    <string name="lead_in_off">Start scrolling immediately</string>
+    <string name="lead_in_seconds">Start delay: %1$d s</string>
+    <string name="lead_in_hint">The delay is part of the song duration. Resuming mid-song skips it.</string>
+    <string name="scroll_countdown">In %1$d s</string>
+    <string name="scroll_length">Length</string>
+    <string name="play_scroll">Start auto-scroll</string>
+    <string name="pause_scroll">Pause auto-scroll</string>
+    <string name="scroll_settings">Set song duration and start delay</string>
     <string name="menu_open_pdf">Open PDF</string>
-    <string name="error_loading_pdf">Error loading PDF</string>
+    <string name="error_loading_pdf">Could not open this PDF. It may be damaged, protected, or unavailable.</string>
+    <string name="pdf_update_required">This device needs a newer Google Play system update to open PDFs.</string>
     <string name="page_indicator">Page %1$d / %2$d</string>
 </resources>

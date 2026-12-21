@@ -38,10 +38,6 @@ class InkRenderer(private val view: InkCanvasView) {
         }
 
     fun draw(canvas: Canvas) {
-        android.util.Log.d(
-            "INK_DEBUG",
-            "draw: strokes=${view.strokes.size} activeStroke=${view.activeStroke != null} delegate=${view.pageDelegate != null} editingEnabled=${view.isEditingEnabled()}"
-        )
         val delegate = view.pageDelegate
 
         for (stroke in view.strokes) {
@@ -103,7 +99,7 @@ class InkRenderer(private val view: InkCanvasView) {
                     fillColor = view.currentPenColor,
                     fillAlpha = view.shapeFillAlpha,
                     strokeColor = view.currentPenColor,
-                    strokeWidth = view.currentPenWidth
+                    strokeWidth = view.currentPenWidth / view.currentZoom
                 )
             }
         }
@@ -115,6 +111,7 @@ class InkRenderer(private val view: InkCanvasView) {
         }
 
         view.lassoPath?.let { path ->
+            selectionPaint.style = Paint.Style.STROKE
             if (view.currentTool == ToolType.LASSO_FILL) {
                 canvas.drawPath(path, selectionFillPaint)
             }
@@ -133,7 +130,7 @@ class InkRenderer(private val view: InkCanvasView) {
                 selectionPaint.pathEffect = android.graphics.DashPathEffect(floatArrayOf(10f, 10f), 0f)
 
                 // Draw handles
-                val handleSize = 12f * view.currentZoom
+                val handleSize = 6f * view.resources.displayMetrics.density
                 selectionPaint.style = Paint.Style.FILL
                 canvas.drawCircle(bounds.left, bounds.top, handleSize, selectionPaint)
                 canvas.drawCircle(bounds.right, bounds.top, handleSize, selectionPaint)
@@ -143,43 +140,8 @@ class InkRenderer(private val view: InkCanvasView) {
         }
     }
 
-    private fun drawShape(canvas: Canvas, shape: ShapeAnnotation, delegate: PageDelegate) {
-        val topLeft = delegate.projectPoint(shape.pageIndex, shape.normLeft, shape.normTop)
-        val bottomRight = delegate.projectPoint(shape.pageIndex, shape.normRight, shape.normBottom)
-        if (topLeft.x <= -999f || topLeft.y <= -999f || bottomRight.x <= -999f || bottomRight.y <= -999f) {
-            return
-        }
-        val rect = RectF(topLeft.x, topLeft.y, bottomRight.x, bottomRight.y)
-        drawShapeGeometry(
-            canvas = canvas,
-            rect = rect,
-            shapeType = shape.shapeType,
-            fillColor = shape.fillColor,
-            fillAlpha = shape.fillAlpha,
-            strokeColor = shape.strokeColor,
-            strokeWidth = shape.strokeWidth,
-            shape = shape
-        )
-    }
-
-    private fun drawShapeScreenSpace(
-        canvas: Canvas,
-        shape: ShapeAnnotation,
-        delegate: PageDelegate?
-    ) {
-        val rect =
-            if (delegate != null) {
-                val topLeft = delegate.projectPoint(shape.pageIndex, shape.normLeft, shape.normTop)
-                val bottomRight = delegate.projectPoint(shape.pageIndex, shape.normRight, shape.normBottom)
-                if (topLeft.x <= -999f || topLeft.y <= -999f || bottomRight.x <= -999f || bottomRight.y <= -999f) {
-                    RectF(shape.normLeft, shape.normTop, shape.normRight, shape.normBottom)
-                } else {
-                    RectF(topLeft.x, topLeft.y, bottomRight.x, bottomRight.y)
-                }
-            } else {
-                RectF(shape.normLeft, shape.normTop, shape.normRight, shape.normBottom)
-            }
-
+    private fun drawShapeScreenSpace(canvas: Canvas, shape: ShapeAnnotation, delegate: PageDelegate) {
+        val rect = getShapeScreenBounds(shape, delegate) ?: return
         if (rect.isEmpty || rect.width() < 1f || rect.height() < 1f) return
 
         drawShapeGeometry(
@@ -247,6 +209,6 @@ class InkRenderer(private val view: InkCanvasView) {
 
     private fun resolveShapeBorderAlpha(fillAlpha: Int): Int {
         val clampedFillAlpha = fillAlpha.coerceIn(0, 255)
-        return if (clampedFillAlpha == 0) 180 else (clampedFillAlpha * 0.8f).toInt().coerceAtLeast(36)
+        return (clampedFillAlpha * 0.8f).toInt().coerceAtLeast(48)
     }
 }

@@ -21,8 +21,15 @@ class InkCanvasView @JvmOverloads constructor(
     var isDebugEnabled = false
     private var _editingEnabled: Boolean = false
     fun isEditingEnabled(): Boolean = _editingEnabled
-    fun setEditingEnabled(enabled: Boolean) { _editingEnabled = enabled }
-
+    fun setEditingEnabled(enabled: Boolean) {
+        _editingEnabled = enabled
+        if (!enabled) {
+            cancelCurrentGesture()
+            selectedStrokeIds.clear()
+            selectedShapeIds.clear()
+            onSelectionChangedListener?.invoke(false)
+        }
+    }
     var currentTool: ToolType = ToolType.PEN
     var shapeFillAlpha: Int = 128
     var onChangeListener: OnChangeListener? = null
@@ -96,25 +103,23 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     fun setNoDrawRegions(regions: List<android.graphics.Rect>) {
+        if (noDrawRegions == regions) return
         noDrawRegions.clear()
         noDrawRegions.addAll(regions.map { android.graphics.Rect(it) })
         invalidate()
     }
     fun setPageDelegate(delegate: PageDelegate) { pageDelegate = delegate }
     fun setZoom(zoom: Float) {
+        if (zoom <= 0f || !zoom.isFinite()) return
         currentZoom = zoom
-        strokes.forEach { it.invalidateCache() }
-        shapes.forEach { it.invalidateCache() }
-        invalidate()
+        // The path caches already compare projected page bounds on every draw.
+        if (_editingEnabled || strokes.isNotEmpty() || shapes.isNotEmpty()) invalidate()
     }
     fun cancelCurrentGesture() {
-        activeStroke = null
-        shapePreviewRect = null
-        marqueeRect = null
-        lassoPath = null
+        touchHandler.cancel()
+        restoreTool()
         invalidate()
     }
-
     fun setStrokes(newStrokes: List<Stroke>) {
         strokes.clear()
         strokes.addAll(newStrokes)
@@ -160,20 +165,8 @@ class InkCanvasView @JvmOverloads constructor(
 
     fun deleteSelected() { selectionHandler.deleteSelected() }
     fun duplicateSelected() { selectionHandler.duplicateSelected() }
-    fun undo() {
-        val current = snapshot()
-        historyManager.undo(current)?.let {
-            restoreSnapshot(it)
-            onChangeListener?.onChange()
-        }
-    }
-    fun redo() {
-        val current = snapshot()
-        historyManager.redo(current)?.let {
-            restoreSnapshot(it)
-            onChangeListener?.onChange()
-        }
-    }
+    fun undo() { historyManager.undo(snapshot())?.let(::restoreSnapshot) }
+    fun redo() { historyManager.redo(snapshot())?.let(::restoreSnapshot) }
     fun clearAll() {
         if (strokes.isNotEmpty() || shapes.isNotEmpty()) {
             pushUndo()
@@ -265,35 +258,15 @@ class InkCanvasView @JvmOverloads constructor(
     internal fun eraseAtPoint(x: Float, y: Float) {
         val tolerance = (24f / currentZoom).coerceAtLeast(12f)
         val delegate = pageDelegate
-        val hitStrokeIds =
-            when (currentEraserMode) {
-                EraserMode.STROKE ->
-                    strokes.asReversed()
-                        .firstOrNull { it.intersects(x, y, tolerance, delegate) || RectF(it.cachedScreenBounds).apply { inset(-tolerance, -tolerance) }.contains(x, y) }
-                        ?.let { setOf(it.id) }
-                        .orEmpty()
-                EraserMode.AREA ->
-                    strokes
-                        .filter {
-                            it.intersects(x, y, tolerance, delegate) ||
-                                RectF(it.cachedScreenBounds).apply { inset(-tolerance, -tolerance) }.contains(x, y)
-                        }
-                        .mapTo(mutableSetOf()) { it.id }
-            }
-
-        val hitShapeIds =
-            when (currentEraserMode) {
-                EraserMode.STROKE ->
-                    shapes.asReversed()
-                        .firstOrNull { delegate != null && it.intersects(x, y, tolerance, delegate) }
-                        ?.let { setOf(it.id) }
-                        .orEmpty()
-                EraserMode.AREA ->
-                    shapes
-                        .filter { delegate != null && it.intersects(x, y, tolerance, delegate) }
-                        .mapTo(mutableSetOf()) { it.id }
-            }
-
+        val hits = strokes.asReversed().asSequence().filter {
+            it.intersects(x, y, tolerance + it.strokeWidth * currentZoom * 0.5f, delegate)
+        }
+        val shapeHits = shapes.asReversed().asSequence().filter {
+            delegate != null && it.intersects(x, y, tolerance, delegate)
+        }
+        val limit = if (currentEraserMode == EraserMode.STROKE) 1 else Int.MAX_VALUE
+        val hitStrokeIds = hits.take(limit).mapTo(mutableSetOf()) { it.id }
+        val hitShapeIds = shapeHits.take(limit).mapTo(mutableSetOf()) { it.id }
         if (hitStrokeIds.isEmpty() && hitShapeIds.isEmpty()) return
 
         pushUndo()
@@ -331,70 +304,45 @@ class InkCanvasView @JvmOverloads constructor(
 
     private var previousTool: ToolType? = null
 
+    private fun restoreTool() {
+        previousTool?.let { currentTool = it }
+        previousTool = null
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!_editingEnabled) return false
-
-        // Check for stylus button (primary button) for eraser shortcut
-        val isStylusButtonPressed = event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY != 0
-
-        if (isStylusButtonPressed) {
-            if (currentTool != ToolType.ERASER) {
-                previousTool = currentTool
-                currentTool = ToolType.ERASER
-                invalidate()
-            }
-        } else {
-            previousTool?.let {
-                currentTool = it
-                previousTool = null
-                invalidate()
-            }
+        if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            cancelCurrentGesture()
+            return true
         }
-
-        // Check all pointers for stylus input to support palm rejection
-        var stylusPointerIndex = -1
-        var fingerPointerCount = 0
-        for (i in 0 until event.pointerCount) {
-            val toolType = event.getToolType(i)
-            if (toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER) {
-                stylusPointerIndex = i
-            } else if (toolType == MotionEvent.TOOL_TYPE_FINGER) {
-                fingerPointerCount++
-            }
-        }
-
-        // Only stylus should be handled here for drawing. 
-        // Fingers are handled by the underlying PDF viewer for scrolling.
-        if (stylusPointerIndex == -1) {
-            return false
-        }
-
-        val x = event.getX(stylusPointerIndex)
-        val y = event.getY(stylusPointerIndex)
-        
-        if (isPointBlocked(x, y)) return false
-
+        val index = (0 until event.pointerCount).firstOrNull {
+            val tool = event.getToolType(it)
+            tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER
+        } ?: return false
+        val x = event.getX(index)
+        val y = event.getY(index)
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                // Only handle if it's the stylus pointer that went down
-                if (event.actionIndex == stylusPointerIndex) {
-                    touchHandler.handleDown(x, y)
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> if (event.actionIndex == index) {
+                if (isPointBlocked(x, y)) return false
+                // Keep the chosen tool stable for the whole stroke, including button release.
+                if (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY != 0 ||
+                    event.getToolType(index) == MotionEvent.TOOL_TYPE_ERASER) {
+                    previousTool = currentTool
+                    currentTool = ToolType.ERASER
                 }
+                touchHandler.handleDown(x, y)
             }
-            MotionEvent.ACTION_MOVE -> {
-                touchHandler.handleMove(x, y)
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
-                if (event.actionIndex == stylusPointerIndex || event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
-                    touchHandler.handleUp(x, y)
-                }
+            MotionEvent.ACTION_MOVE -> if (!isPointBlocked(x, y)) touchHandler.handleMove(x, y)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> if (event.actionIndex == index) {
+                if (event.flags and MotionEvent.FLAG_CANCELED != 0) cancelCurrentGesture()
+                else touchHandler.handleUp(x, y)
+                restoreTool()
             }
         }
         invalidate()
         return true
     }
-
     override fun onDraw(canvas: android.graphics.Canvas) {
         super.onDraw(canvas)
         val checkpoint = canvas.save()
